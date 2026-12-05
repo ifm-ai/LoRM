@@ -5,7 +5,7 @@ on the data it has: each position reads the previous position's top-layer state,
 updates. This folder trains and evaluates both arms at 60M, 134M, 271M and 778M parameters over a grid of unique tokens per
 parameter U/N and FLOPs per unique token F, and releases the paper's checkpoints and data.
 
-Paper: [alphaXiv](https://www.alphaxiv.org/abs/2611.latent-feedback-transformers-scaling-law). Back to the [repository README](../../README.md).
+Paper: [arXiv](https://arxiv.org/abs/2611.20404) · [alphaXiv](https://www.alphaxiv.org/abs/2611.latent-feedback-transformers-scaling-law). Back to the [repository README](../../README.md).
 
 | File | Contents |
 | --- | --- |

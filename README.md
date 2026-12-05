@@ -15,8 +15,8 @@
 
 | Work | Paper |
 | --- | --- |
-| [**Latent Feedback Is a Compute and Data Amplifier**](works/latent_feedback/README.md) | [alphaXiv](https://www.alphaxiv.org/abs/2611.latent-feedback-transformers-scaling-law) |
-| [**Feedback Shortcut: Speculative Decoding for Latent Feedback Transformers**](works/feedback_shortcut/README.md) | [alphaXiv](https://www.alphaxiv.org/abs/2611.feedback-shortcut-speculative-decoding) |
+| [**Latent Feedback Is a Compute and Data Amplifier**](works/latent_feedback/README.md) | [arXiv](https://arxiv.org/abs/2611.20404) · [alphaXiv](https://www.alphaxiv.org/abs/2611.latent-feedback-transformers-scaling-law) |
+| [**Feedback Shortcut: Speculative Decoding for Latent Feedback Transformers**](works/feedback_shortcut/README.md) | [arXiv](https://arxiv.org/abs/2611.28227) · [alphaXiv](https://www.alphaxiv.org/abs/2611.feedback-shortcut-speculative-decoding) |
 | [**Attention Residuals with Latent Feedback**](works/attnres_feedback/README.md) | [interactive map](https://huskydoge.github.io/attnres-feedback-map/) |
 
 ## Quickstart
@@ -49,6 +49,13 @@ repository:
   title={Latent Feedback Is a Compute and Data Amplifier},
   author={Huang, Benhao and Dwivedi, Chaitanya and Ma, Xuezhe and Moreno, Alexander and Liu, Hector},
   journal={arXiv preprint arXiv:2611.20404},
+  year={2026}
+}
+
+@article{huang2026shortcut,
+  title={Feedback Shortcut: Speculative Decoding for Latent Feedback Transformers},
+  author={Huang, Benhao and Ma, Xuezhe and Liu, Hector},
+  journal={arXiv preprint arXiv:2611.28227},
   year={2026}
 }
 ```
