@@ -67,6 +67,7 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
     for run in args.runs:
         model = load_run(run, device)
+        model.backbone.two_phase = False  # the reference reads, one call per depth mix
         for name, module in model.named_modules():
             if isinstance(module, DepthMix):
                 part = name.split(".")

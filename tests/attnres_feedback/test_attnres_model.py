@@ -52,6 +52,24 @@ def test_one_pass_is_the_plain_model_and_passes_converge_to_token_by_token_decod
         torch.testing.assert_close(model(tokens, passes=8), exact, rtol=1e-7, atol=1e-7)
 
 
+@pytest.mark.parametrize("instance", [{}, {"feedback": "top", "passes": 2}, {"feedback": "blocks", "passes": 3},
+                                      {"feedback": "blocks", "feedback_map": "identity", "shift": 0, "passes": 2,
+                                       "full_gradient": True}])
+def test_two_phase_mixes_are_the_reference(instance):
+    model = attnres(**instance)
+    tokens = torch.randint(0, 17, (2, 8), generator=torch.Generator().manual_seed(1))
+
+    def outputs():
+        model.zero_grad(set_to_none=True)
+        logits = model(tokens)
+        logits.square().mean().backward()
+        return logits.detach(), {n: p.grad for n, p in model.named_parameters() if p.grad is not None}
+
+    fast = outputs()
+    model.backbone.two_phase = False
+    torch.testing.assert_close(fast, outputs(), rtol=1e-10, atol=1e-12)
+
+
 @pytest.mark.parametrize("shift", [1, 0])
 def test_feedback_is_causal(shift):
     model = attnres(feedback="blocks", passes=3, shift=shift)

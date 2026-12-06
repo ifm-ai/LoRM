@@ -1,0 +1,5 @@
+# Latent feedback on iHC in its own stream: the fed-back term in a fifth stream that the routers see and no sublayer
+# writes.
+base: feedback-ihc.yaml
+model:
+  instance: {feedback: stream}

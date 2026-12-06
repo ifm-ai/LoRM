@@ -1,0 +1,5 @@
+# The Temporal Residual's carry: a second stream that every sublayer reads and writes, carried from the previous
+# position's final pass through an RMSNorm (p = 0.15).
+base: ../../latent_feedback/configs/feedback.yaml
+model:
+  instance: {name: temporal_residual, passes: 2, carry_gain: 0.02}

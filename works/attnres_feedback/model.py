@@ -18,6 +18,12 @@ Feedback runs passes over the whole sequence; each later pass reads the earlier 
 `shift: 1` reads the previous position (generation runs one pass per token); `shift: 0` the position itself. With
 `blocks`, `identity`, `shift: 0`, `full_gradient` and two passes, the model is a 2x loop of the stack whose second
 visit reads the first visit's blocks, as Block AttnRes on a looped core does.
+
+The mixes follow the paper's two phases (Sec. 4). Sources stay in a list, and a source's logits for every query are one
+float32 product when it appears. Phase 1, once per AttnRes block, mixes the sources for all of the block's reads in one
+pass and keeps each mix's logit maximum and normalizer; phase 2, in each read, merges the running sum in by online
+softmax. Compiled, the blocks and phase 1 compile apart, so no block graph depends on the number of sources.
+`AttnResStack.two_phase = False` runs the reference, one softmax over the stacked sources per read.
 """
 
 from dataclasses import dataclass
@@ -71,8 +77,27 @@ class AttnResConfig(InstanceConfig):
             raise ValueError("block_layers must divide n_layers.")
 
 
+def source_logits(value: Tensor, queries: Tensor, eps: float, scale: float) -> Tensor:
+    """Every query's logit for one source, s q^T rms(v) as (batch, length, queries), in one float32 product."""
+    with torch.autocast(value.device.type, enabled=False):
+        value = value.to(torch.promote_types(value.dtype, torch.float32))
+        return (value @ queries.to(value.dtype).T) * (value.square().mean(-1, keepdim=True) + eps).rsqrt() * scale
+
+
+def phase_one(sources: list[Tensor], logits: list[Tensor]) -> tuple[list[Tensor], Tensor, Tensor]:
+    """Each query's mix of the sources, normalized over the sources alone, with its logit maximum and normalizer
+    (batch, length, queries); `logits` holds each source's (batch, length, queries)."""
+    stacked = torch.stack(logits)
+    maximum = stacked.amax(0)
+    weights = (stacked - maximum).exp()
+    normalizer = weights.sum(0)
+    weights = weights / normalizer
+    mixes = [sum(w[..., q, None] * value for w, value in zip(weights, sources)) for q in range(stacked.shape[-1])]
+    return mixes, maximum, normalizer
+
+
 class DepthMix(nn.Module):
-    """softmax_i(s q^T rms(v_i)) over stacked sources (sources, batch, length, dim) and an optional running sum."""
+    """softmax_i(s q^T rms(v_i)) over the sources and an optional running sum."""
 
     def __init__(self, config: ModelConfig) -> None:
         super().__init__()
@@ -83,38 +108,90 @@ class DepthMix(nn.Module):
         return (values * self.query).sum(-1) * (values.square().mean(-1) + self.eps).rsqrt() * self.scale
 
     def forward(self, completed: Tensor, partial: Tensor | None = None) -> Tensor:
+        """The reference: one softmax over stacked sources (sources, batch, length, dim) and the running sum."""
         values = completed if partial is None else torch.cat((completed, partial.unsqueeze(0)))
         return (self.logits(values).softmax(0).unsqueeze(-1) * values).sum(0).to(completed.dtype)
 
+    def merge(self, mix: tuple[Tensor, Tensor, Tensor], partial: Tensor | None) -> Tensor:
+        """Phase 2: phase 1's (mix, maximum, normalizer) over the sources, with the running sum merged in."""
+        mix, maximum, normalizer = mix
+        if partial is None:
+            return mix
+        logit = self.logits(partial)
+        top = torch.maximum(maximum, logit)
+        old, new = normalizer * (maximum - top).exp(), (logit - top).exp()
+        return (old.unsqueeze(-1) * mix + new.unsqueeze(-1) * partial) / (old + new).unsqueeze(-1)
+
 
 class AttnResBlock(Block):
-    """A pre-norm block whose attention and MLP each read their own mix and add to the current block's running sum."""
+    """A pre-norm block whose attention and MLP each read their own mix and add to the current block's running sum.
+    It takes phase 1 of both reads, so its graph does not depend on the number of sources."""
 
     def __init__(self, config: ModelConfig) -> None:
         super().__init__(config)
         self.attention_residual, self.mlp_residual = DepthMix(config), DepthMix(config)
 
-    def forward(self, completed: Tensor, partial: Tensor | None, cos: Tensor, sin: Tensor) -> Tensor:
+    def forward(self, reads: list[tuple[Tensor, Tensor, Tensor]], partial: Tensor | None, cos: Tensor,
+                sin: Tensor) -> Tensor:
+        attention, mlp = reads
+        update = self.attention(self.norm1(self.attention_residual.merge(attention, partial)), cos, sin)
+        partial = update.to(attention[0].dtype) if partial is None else partial + update
+        return partial + self.mlp(self.norm2(self.mlp_residual.merge(mlp, partial)))
+
+    def reference(self, completed: Tensor, partial: Tensor | None, cos: Tensor, sin: Tensor) -> Tensor:
         update = self.attention(self.norm1(self.attention_residual(completed, partial)), cos, sin)
         partial = update.to(completed.dtype) if partial is None else partial + update
         return partial + self.mlp(self.norm2(self.mlp_residual(completed, partial)))
 
 
 class AttnResStack(nn.Module):
+    two_phase = True
+
     def __init__(self, config: ModelConfig) -> None:
         super().__init__()
         self.blocks = nn.ModuleList(AttnResBlock(config) for _ in range(config.n_layers))
         self.output_residual, self.block_layers = DepthMix(config), config.instance.block_layers
+        self.source_logits, self.phase_one = source_logits, phase_one
+
+    def compile(self, *args, **kwargs) -> None:
+        """Compile the blocks, and phase 1 apart: one graph per number of sources and grad mode, up to 14 per pass
+        shape at 778M, past Dynamo's default limit of 8, after which it falls back to eager."""
+        torch._dynamo.config.recompile_limit = max(torch._dynamo.config.recompile_limit, 64)
+        for block in self.blocks:
+            block.compile(*args, **kwargs)
+        self.source_logits = torch.compile(source_logits, *args, **kwargs)
+        self.phase_one = torch.compile(phase_one, *args, **kwargs)
 
     def forward(self, context: Tensor, cos: Tensor, sin: Tensor, extra: Tensor | None = None) -> tuple[Tensor, Tensor]:
         """The output mix, and the blocks this call completes (blocks, batch, length, dim); `extra` sources follow
         the context in every mix."""
+        if not self.two_phase:
+            return self.reference(context, cos, sin, extra)
+        reads = [m for block in self.blocks for m in (block.attention_residual, block.mlp_residual)]
+        reads.append(self.output_residual)
+        queries, eps, scale = torch.stack([m.query for m in reads]), reads[0].eps, reads[0].scale
+        sources = [context] + ([] if extra is None else list(extra.to(context.dtype).unbind(0)))
+        logits = [self.source_logits(source, queries, eps, scale) for source in sources]
+        given, width = len(sources), 2 * self.block_layers
+        for start in range(0, len(self.blocks), self.block_layers):
+            mixes, maximum, normalizer = self.phase_one(sources, [l[..., 2 * start:2 * start + width] for l in logits])
+            partial = None
+            for k, block in enumerate(self.blocks[start:start + self.block_layers]):
+                partial = block([(mixes[j], maximum[..., j], normalizer[..., j]) for j in (2 * k, 2 * k + 1)],
+                                partial, cos, sin)
+            sources.append(partial)
+            logits.append(self.source_logits(partial, queries, eps, scale))
+        output = self.phase_one(sources, [l[..., -1:] for l in logits])[0][0]
+        return output.to(context.dtype), torch.stack(sources[given:])
+
+    def reference(self, context: Tensor, cos: Tensor, sin: Tensor,
+                  extra: Tensor | None = None) -> tuple[Tensor, Tensor]:
         completed = context.unsqueeze(0)
         if extra is not None:
             completed = torch.cat((completed, extra.to(context.dtype)))
         given, partial = len(completed), None
         for index, block in enumerate(self.blocks, 1):
-            partial = block(completed, partial, cos, sin)
+            partial = block.reference(completed, partial, cos, sin)
             if index % self.block_layers == 0:
                 completed, partial = torch.cat((completed, partial.unsqueeze(0))), None
         return self.output_residual(completed), completed[given:]
@@ -136,6 +213,9 @@ class AttnResTransformer(Transformer):
         # Single-pass updates leave the fusion without gradients.
         self.conditional_parameters = self.fusion is not None
         self.fed_back_states = config.n_layers // spec.block_layers if spec.feedback == "blocks" else 1
+
+    def compile_blocks(self) -> None:
+        self.backbone.compile()
 
     def passes_of(self, passes: int | None) -> int:
         passes = self.config.instance.passes if passes is None else passes

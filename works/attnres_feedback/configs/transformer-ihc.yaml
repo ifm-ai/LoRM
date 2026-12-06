@@ -1,0 +1,4 @@
+# Transformer with iHC: 4 streams, the identity transport, input-dependent read and write weights.
+base: ../../latent_feedback/configs/base.yaml
+model:
+  instance: {name: ihc, num_streams: 4}

@@ -27,7 +27,7 @@ import yaml
 
 from ..data import DATASETS, load_data, token_byte_lengths
 from ..eval import evaluate
-from ..model import Block, ModelConfig, build_model, initialize, model_class
+from ..model import ModelConfig, build_model, initialize, model_class
 from .algo import Algorithm, build_algorithm, resolve_algorithm
 from .checkpoint import load_checkpoint, load_optimizer_state, restore_rng, save_checkpoint
 from .config import TrainConfig, load_config
@@ -162,8 +162,7 @@ def run(config, *, resume=None):
         wrapped = (DDP(model, device_ids=[device.index] if device.type == "cuda" else None,
                        find_unused_parameters=model.conditional_parameters) if world_size > 1 else model)
         if settings.compile == "blocks":
-            for block in (module for module in model.modules() if isinstance(module, Block)):
-                block.compile()
+            model.compile_blocks()
         optimizers = build_optimizers(model, **config["optimizer"])
         schedulers = {name: build_scheduler(opt, settings) for name, opt in optimizers.items()}
         algorithm = build_algorithm(config["algo"], seed=config["seed"])

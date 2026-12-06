@@ -1,0 +1,4 @@
+# Latent feedback on iHC: the previous position's mean final stream through W into the embedding (p = 0.15).
+base: ../../latent_feedback/configs/feedback.yaml
+model:
+  instance: {name: ihc, num_streams: 4, feedback: embedding, passes: 2}

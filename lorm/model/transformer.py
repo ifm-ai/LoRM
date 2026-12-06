@@ -9,7 +9,7 @@ import torch
 from torch import Tensor, nn
 
 from ..registry import MODELS
-from .block import BlockStack, rotary_frequencies
+from .block import Block, BlockStack, rotary_frequencies
 from .config import InstanceConfig, ModelConfig
 
 
@@ -40,6 +40,11 @@ class Transformer(nn.Module):
         for block in self.backbone.blocks[start:stop]:
             x = block(x, cos, sin)
         return x
+
+    def compile_blocks(self) -> None:
+        """torch.compile each block in place (train.compile: blocks); state-dict keys and parameters stay the same."""
+        for block in (module for module in self.modules() if isinstance(module, Block)):
+            block.compile()
 
     def readout(self, state: Tensor) -> Tensor:
         return self.head(self.norm(state))
